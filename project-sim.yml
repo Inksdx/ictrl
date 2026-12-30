@@ -1,0 +1,62 @@
+# Simulator only: the runner without the iCTRL app and its device-only IDevice framework.
+name: iCTRLSim
+options:
+  bundleIdPrefix: com.openminis
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+# Team and bundle-id prefix come from here, not from this file: each developer
+# has their own (see Config/Signing.xcconfig and Scripts/setup-signing.sh).
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  iCTRLUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: iCTRLUITests
+      - path: iCTRLKit
+      # The operating manual, bundled so GET /skill can serve it at runtime.
+      - path: SKILL.md
+        buildPhase: resources
+      # The reference client, served at GET /skill/examples/python so a caller
+      # can download a working v1-envelope implementation straight off the
+      # device instead of writing the crypto itself.
+      - path: Scripts/ictrl_rpc.py
+        buildPhase: resources
+      # Static aarch64-musl CLI, served at GET /skill/examples/cli. Built for
+      # the Minis sandbox (Alpine arm64), whose minirootfs has no python3 — the
+      # reference client there would cost an `apk add` before the first call.
+      - path: cli/ictrl
+        buildPhase: resources
+      - path: cli/ictrl.sh
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ICTRL_BUNDLE_PREFIX).ictrl.uitests"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OBJC_BRIDGING_HEADER: iCTRLUITests/XCTestPrivate-Bridging-Header.h
+        # The server runs in THIS (runner) process, so the runner is the app that
+        # needs Local Network access. Declared here so the permission prompt has a
+        # rationale (raised via a LAN touch only when on Wi-Fi and remote is
+        # unreachable — skipped on cellular).
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "iCTRL needs local network access to serve the automation API on your LAN."
+        TEST_HOST: ""
+schemes:
+  iCTRLSim:
+    build:
+      targets:
+        iCTRLUITests: [test]
+    test:
+      targets:
+        - iCTRLUITests
+      preferredScreenCaptureFormat: screenshots
+      captureScreenshotsAutomatically: false

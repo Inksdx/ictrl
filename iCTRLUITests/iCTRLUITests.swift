@@ -516,6 +516,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
         let runLoop = RunLoop.current
         let safetyTimer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.handlePendingCallbackIfAny()
+            self?.stopIfIdle()
         }
         runLoop.add(safetyTimer, forMode: .default)
         // Keep the status notification reachable (see startStatusRefresh).
@@ -1218,6 +1219,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
                 completion(nil, .internalError)
                 return
             }
+            DispatchQueue.main.async { self.lastRPCAt = Date() }
 
             // Run the work on the serial RPC queue with a watchdog timeout so a
             // hung call reports back to the client instead of stalling forever.
@@ -1410,7 +1412,30 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
         return applyConfig(params)
     }
 
+    /// DSH Go addition. A client on this device that started the runner for one task asks it
+    /// to end itself when calls stop coming, so a client that died cannot leave it running.
+    /// Off unless asked; each request re-arms it. Only narrows what the server does.
+    private var idleStopAfter: TimeInterval?
+    private var lastRPCAt = Date()
+
+    private func stopIfIdle() {
+        guard let limit = idleStopAfter, Date().timeIntervalSince(lastRPCAt) > limit else { return }
+        idleStopAfter = nil
+        Self.logBuffer.append("🛑 Idle for \(Int(limit))s — stopping (idle_stop_seconds)")
+        server?.onStateChange = nil
+        server?.stop()
+        keepRunning = false
+    }
+
     private func applyConfig(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        if let idle = params?["idle_stop_seconds"]?.intValue {
+            guard (30...3600).contains(idle),
+                  params?[JSONRPCServer.peerSourceParam]?.stringValue == PeerSource.local.rawValue else {
+                return (nil, JSONRPCError(code: -32602,
+                                          message: "idle_stop_seconds must be 30..3600 and set from this device", data: nil))
+            }
+            DispatchQueue.main.async { [weak self] in self?.idleStopAfter = TimeInterval(idle) }
+        }
         // Validate everything before changing anything: a request refused
         // half-way must not leave some settings applied and others not.
         let remoteTarget = params?["allow_remote_access"]?.boolValue ?? remoteAccessEnabled

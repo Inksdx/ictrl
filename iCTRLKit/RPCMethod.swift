@@ -425,6 +425,8 @@ struct RPCMethodRegistry {
         "cli_binary",          // GET /skill/clients/cli — static aarch64-musl client
         "nearby_discovery",    // Bonjour over peer-to-peer Wi-Fi (AWDL) on port+1, when turned on
         "drag_path",           // drag{points:[{x,y},...]} — one finger through waypoints, no lift at corners
+        "type_expect_focus",   // type{expect_focus:{...}, focus_only}: verify the focused field before typing
+        "type_paste",          // type{via:"paste", expect_focus:{...}}: fields that ignore key events
         "split_screen",        // split view: frames mapped to screen points, app_frames, tap{bundle_id}
     ]
 

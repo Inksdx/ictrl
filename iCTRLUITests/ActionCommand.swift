@@ -26,6 +26,9 @@ struct ActionCommand {
     var submit: Bool?
     var via: String?
     var clear: Bool?
+    /// DSH Go addition: see ActionHandler.checkedFocus.
+    var expectFocus: [String: JSONValue]?
+    var focusOnly: Bool?
     var country: String?
     var url: String?
     // page_source scoping
@@ -75,6 +78,8 @@ struct ActionCommand {
         self.submit = params?["submit"]?.boolValue
         self.via = params?["via"]?.stringValue
         self.clear = params?["clear"]?.boolValue
+        self.expectFocus = params?["expect_focus"]?.objectValue
+        self.focusOnly = params?["focus_only"]?.boolValue
         self.format = params?["format"]?.stringValue
         self.quality = params?["quality"]?.doubleValue
         self.country = params?["country"]?.stringValue

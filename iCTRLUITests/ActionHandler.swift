@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import CoreImage
 import Vision
 
 extension XCUIElement {
@@ -2797,6 +2798,18 @@ class ActionHandler {
             focusedByTap = true
         }
 
+        // DSH Go addition. Checked here, immediately before any key event, so nothing is
+        // typed into a field other than the one the caller looked at.
+        if let expect = cmd.expectFocus {
+            let checked = checkedFocus(expect)
+            guard let focus = checked.0 else { return (nil, checked.1) }
+            if cmd.focusOnly == true { return (["focus": .object(focus)], nil) }
+        } else if cmd.focusOnly == true {
+            return (nil, JSONRPCError(code: -32602, message: "focus_only needs expect_focus", data: nil))
+        }
+
+        if cmd.via == "paste" { return typeByPaste(text, expect: cmd.expectFocus) }
+
         if cmd.via == "keyboard" {
             if clearFirst {
                 return (nil, JSONRPCError(code: -32602, message: "clear:true can't be combined with via:\"keyboard\": "
@@ -2994,6 +3007,97 @@ class ActionHandler {
         }
     }
 
+    /// DSH Go addition: `type{via:"paste", expect_focus}` replaces the focused field's text through
+    /// the edit menu, for fields that ignore key events and whose keyboard is in nobody's tree
+    /// (WeChat's mini program search). The clipboard's previous content is lost.
+    private func typeByPaste(_ text: String, expect: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        func refuse(_ why: String) -> ([String: JSONValue]?, JSONRPCError?) {
+            (nil, JSONRPCError(code: -32011, message: "paste: \(why)", data: nil))
+        }
+        guard let expect, !text.isEmpty else { return refuse("needs text and expect_focus; nothing was typed") }
+        let checked = checkedFocus(expect)
+        guard let focus = checked.0, case .array(let box)? = focus["frame"] else { return (nil, checked.1) }
+        let f = box.compactMap { $0.intValue }.map(Double.init)
+        guard f.count == 4 else { return refuse("the field has no frame; nothing was typed") }
+        guard let bid = resolveForegroundBundleId(), let own = Bundle.main.bundleIdentifier else {
+            return refuse("no foreground app; nothing was typed")
+        }
+        func spin(_ limit: TimeInterval, until done: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(limit)
+            while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            return done()
+        }
+        // iOS ignores a clipboard write from the background, without an error: this app comes to
+        // the front for the write and hands the screen straight back.
+        let target = XCUIApplication(bundleIdentifier: bid)
+        XCUIApplication(bundleIdentifier: own).activate()
+        let front = spin(3) { UIApplication.shared.applicationState == .active }
+        let board = UIPasteboard.general, before = board.changeCount
+        if front {
+            board.setItems([["public.utf8-plain-text": text]],
+                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        }
+        let written = front && spin(1) { board.changeCount != before }
+        target.activate()
+        guard spin(4, until: { target.state == .runningForeground && UIApplication.shared.applicationState != .active }) else {
+            return refuse("the app did not come back to the front; nothing was typed")
+        }
+        guard written else { return refuse("iOS refused the clipboard write; nothing was typed") }
+        usleep(400_000)
+        let point = CGPoint(x: f[0] + f[2] * 0.4, y: f[1] + f[3] / 2)
+        // The switch may have cost the field its focus. Only that same field gets the text.
+        if checkedFocus(expect).0 == nil {
+            _ = fastHandler.fastTap(x: point.x, y: point.y)
+            usleep(500_000)
+            let again = checkedFocus(expect)
+            guard again.0 != nil else { return (nil, again.1) }
+        }
+        let paste = ["paste", "粘贴", "貼上"]
+        let empty = (focus["value"]?.stringValue ?? "").isEmpty || focus["value"] == focus["placeholder"]
+        for _ in 0..<2 {
+            _ = fastHandler.fastLongPress(x: point.x, y: point.y, duration: 0.9)
+            usleep(600_000)
+            if !empty {
+                // Selected first, so the text is replaced and not added to.
+                guard let all = menuItem(["selectall", "全选", "全選"], near: point) else { continue }
+                _ = fastHandler.fastTap(x: all.x, y: all.y)
+                usleep(700_000)
+            }
+            guard let item = menuItem(paste, near: point) else { continue }
+            _ = fastHandler.fastTap(x: item.x, y: item.y)
+            return (["message": .string("Pasted \(text.count) characters"), "via": .string("paste")], nil)
+        }
+        return refuse("no Paste item appeared; nothing was typed")
+    }
+
+    /// Where an edit menu item is, read from the picture: the menu is in no app's tree. It is
+    /// translucent, so only near-white glyphs are kept (near-black ones in light appearance);
+    /// what shows through the glass is dimmer or coloured.
+    private func menuItem(_ names: [String], near point: CGPoint) -> CGPoint? {
+        var image: UIImage?
+        _ = ObjCException.catching { image = XCUIScreen.main.screenshot().image }
+        guard let cg = image.flatMap(Self.uprightCGImage) else { return nil }
+        let source = CIImage(cgImage: cg), context = CIContext(), screen = pointSize
+        for glyphs in [source.applyingFilter("CIMinimumComponent"),
+                       source.applyingFilter("CIMaximumComponent").applyingFilter("CIColorInvert")] {
+            guard let kept = context.createCGImage(
+                glyphs.applyingFilter("CIColorThreshold", parameters: ["inputThreshold": 0.7]), from: source.extent)
+            else { continue }
+            let request = VNRecognizeTextRequest()
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            try? VNImageRequestHandler(cgImage: kept, orientation: .up, options: [:]).perform([request])
+            for line in request.results ?? [] {
+                guard let text = line.topCandidates(1).first?.string,
+                      names.contains(text.filter { !$0.isWhitespace }.lowercased()) else { continue }
+                let p = CGPoint(x: line.boundingBox.midX * screen.width, y: (1 - line.boundingBox.midY) * screen.height)
+                // The menu floats just above or below the field, never on it.
+                if (20..<110).contains(abs(p.y - point.y)) { return p }
+            }
+        }
+        return nil
+    }
+
     /// Synthesize a Return/Enter keystroke (triggers Search/Go/Send on the field).
     private func sendReturnKey() {
         let record = XCSynthesizedEventRecord(name: "Return")
@@ -3001,6 +3105,49 @@ class ActionHandler {
         path.typeText("\n", atOffset: 0.0, typingSpeed: 60, shouldRedact: false)
         record.add(path)
         try? record.synthesize()
+    }
+
+    /// DSH Go addition: `type{expect_focus:{type, identifier?, label?, value?, frame?}}`.
+    ///
+    /// The element that really has keyboard focus must be a non-secure text input of the
+    /// expected type and match every field given; otherwise the call types nothing. The
+    /// reply describes that element, so the caller can apply its own rules to it first
+    /// (`focus_only:true`) and then repeat exactly what it saw as the expectation.
+    private func checkedFocus(_ expect: [String: JSONValue]) -> ([String: JSONValue]?, JSONRPCError?) {
+        func refuse(_ why: String) -> ([String: JSONValue]?, JSONRPCError?) {
+            (nil, JSONRPCError(code: -32010, message: "expect_focus: \(why); nothing was typed", data: nil))
+        }
+        guard let bid = resolveForegroundBundleId() else { return refuse("no foreground app") }
+        let target = XCUIApplication(bundleIdentifier: bid)
+        let focusedOnly = NSPredicate(format: "hasKeyboardFocus == true")
+        if target.secureTextFields.matching(focusedOnly).firstMatch.safeExists {
+            return refuse("a secure field has keyboard focus")
+        }
+        let el = target.descendants(matching: .any).matching(focusedOnly).firstMatch
+        guard el.safeExists,
+              let snap = ForegroundApp.safeSnapshot(ofElement: el) as? XCUIElementSnapshot else {
+            return refuse("no element reports keyboard focus")
+        }
+        let type = Self.elementTypeName(snap.elementType)
+        guard [.textField, .searchField, .textView].contains(snap.elementType),
+              type == expect["type"]?.stringValue else {
+            return refuse("the focused element is not the expected kind of text input")
+        }
+        let f = snap.frame
+        let frame = [f.minX, f.minY, f.width, f.height].map { Int($0.rounded()) }
+        let value = snap.value as? String
+        if let id = expect["identifier"]?.stringValue, id != snap.identifier { return refuse("identifier differs") }
+        if let label = expect["label"]?.stringValue, label != snap.label { return refuse("label differs") }
+        if let wanted = expect["value"]?.stringValue, wanted != value { return refuse("value differs") }
+        if case .array(let wanted)? = expect["frame"], wanted.compactMap({ $0.intValue }) != frame {
+            return refuse("frame differs")
+        }
+        var focus: [String: JSONValue] = [
+            "type": .string(type), "label": .string(snap.label), "identifier": .string(snap.identifier),
+            "placeholder": .string(snap.placeholderValue ?? ""), "frame": .array(frame.map { .int($0) }),
+        ]
+        if let value { focus["value"] = .string(value) }
+        return (focus, nil)
     }
 
     /// Current text of the focused field, or nil if it can't be read.
