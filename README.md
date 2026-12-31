@@ -1,3 +1,8 @@
+> **Modified copy, not the official iCTRL.** Based on [OpenMinis/iCTRL](https://github.com/OpenMinis/iCTRL) (commit `3776b77`, Apache-2.0),
+> changed by [Inksdx](https://github.com/Inksdx) in December 2026 for use with [Whale Go](https://github.com/Inksdx/whale-go), an unofficial DSH Go fork:
+> `type` can check which field has focus before typing (`expect_focus`, `focus_only`) and can paste into fields that ignore key events (`via: "paste"`,
+> which replaces the clipboard). The changed places are in `iCTRLUITests/` and `iCTRLKit/RPCMethod.swift`. Report problems with these changes here, not upstream.
+
 # iCTRL
 
 **AI-friendly iOS automation service, built on XCUITest.**
